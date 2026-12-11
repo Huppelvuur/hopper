@@ -1,0 +1,62 @@
+name: Controller Build and Push
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - 'controller/**'
+
+permissions:
+  contents: write
+  packages: write
+
+jobs:
+  build:
+    name: Build and Push Controller
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Build and push controller container
+        id: build
+        uses: ./.github/actions/container-build
+        with:
+          containerfile: controller/Dockerfile
+          context: controller
+          image_name: hopper-controller
+          version_file: controller/Cargo.toml
+          push: 'true'
+          latest: 'true'
+          registry_username: ${{ github.actor }}
+          registry_password: ${{ secrets.GITHUB_TOKEN }}
+
+      # The git tag is the base version that check-semver compares pull requests against.
+      - name: Tag release
+        if: steps.build.outputs.pushed == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.build.outputs.tag }}
+        run: |
+          if gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/${VERSION}" >/dev/null 2>&1; then
+            echo "Tag ${VERSION} already exists."
+          else
+            gh api "repos/${GITHUB_REPOSITORY}/git/refs" -f ref="refs/tags/${VERSION}" -f sha="${GITHUB_SHA}"
+          fi
+
+      - name: Summary
+        env:
+          IMAGE: ${{ steps.build.outputs.image }}
+          PUSHED: ${{ steps.build.outputs.pushed }}
+        run: |
+          {
+            echo "### Controller image"
+            echo
+            echo '```'
+            echo "$IMAGE"
+            echo '```'
+            if [ "$PUSHED" != "true" ]; then
+              echo "Already published, nothing was pushed."
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"

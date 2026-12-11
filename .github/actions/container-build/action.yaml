@@ -1,0 +1,136 @@
+name: Build Container
+description: Build and optionally push a container to GitHub Container Registry with Docker Buildx (GitHub Actions cache)
+
+inputs:
+  containerfile:
+    description: Path to the Containerfile
+    required: true
+  context:
+    description: Docker build context
+    required: false
+    default: .
+  image_name:
+    description: Image name without registry or owner (e.g. hopper-controller)
+    required: true
+  version_file:
+    description: Cargo.toml that holds the version used as the image tag when `tag` is empty
+    required: false
+    default: controller/Cargo.toml
+  tag:
+    description: Image tag. If empty, uses the package version from `version_file`
+    required: false
+    default: ''
+  push:
+    description: Whether to push the image to ghcr.io
+    required: false
+    default: 'false'
+  latest:
+    description: Also tag and push the image as `latest` (only used when push is true)
+    required: false
+    default: 'false'
+  registry_username:
+    description: ghcr.io username (required when push is true)
+    required: false
+    default: ''
+  registry_password:
+    description: ghcr.io token with packages:write (required when push is true)
+    required: false
+    default: ''
+
+outputs:
+  image:
+    description: Full image reference that was built
+    value: ${{ steps.tag.outputs.image }}
+  tag:
+    description: Image tag that was built
+    value: ${{ steps.tag.outputs.tag }}
+  pushed:
+    description: "'true' if the image was pushed, 'false' if it was skipped or not requested"
+    value: ${{ steps.exists.outputs.skip != 'true' && inputs.push == 'true' }}
+
+runs:
+  using: composite
+  steps:
+    - name: Resolve image tag
+      id: tag
+      shell: bash
+      env:
+        TAG_INPUT: ${{ inputs.tag }}
+        IMAGE_NAME: ${{ inputs.image_name }}
+        VERSION_FILE: ${{ inputs.version_file }}
+        PUSH: ${{ inputs.push }}
+        LATEST: ${{ inputs.latest }}
+      run: |
+        if [ -n "$TAG_INPUT" ]; then
+          tag="$TAG_INPUT"
+        else
+          tag=$(grep "^version = " "$VERSION_FILE" | head -n 1 | sed 's/version = "\(.*\)"/\1/')
+        fi
+
+        if [ -z "$tag" ]; then
+          echo "Could not resolve an image tag from $VERSION_FILE" >&2
+          exit 1
+        fi
+
+        owner=$(printf "%s" "$GITHUB_REPOSITORY_OWNER" | tr "[:upper:]" "[:lower:]")
+        tags=""
+        if [ "$PUSH" = "true" ]; then
+          image="ghcr.io/${owner}/${IMAGE_NAME}:${tag}"
+          tags="$image"
+          if [ "$LATEST" = "true" ]; then
+            tags="${tags}"$'\n'"ghcr.io/${owner}/${IMAGE_NAME}:latest"
+          fi
+        else
+          image="${IMAGE_NAME}:${tag}"
+          tags="$image"
+        fi
+
+        echo "tag=$tag" >> "$GITHUB_OUTPUT"
+        echo "image=$image" >> "$GITHUB_OUTPUT"
+        {
+          echo "tags<<EOF"
+          echo "$tags"
+          echo "EOF"
+        } >> "$GITHUB_OUTPUT"
+
+    - name: Set up Docker Buildx
+      uses: docker/setup-buildx-action@v4
+
+    - name: Log in to GitHub Container Registry
+      if: inputs.push == 'true'
+      uses: docker/login-action@v4
+      with:
+        registry: ghcr.io
+        username: ${{ inputs.registry_username }}
+        password: ${{ inputs.registry_password }}
+
+    # Version tags are immutable: never overwrite an image that was already published.
+    - name: Check whether the image already exists
+      id: exists
+      if: inputs.push == 'true'
+      shell: bash
+      env:
+        IMAGE: ${{ steps.tag.outputs.image }}
+      run: |
+        if docker buildx imagetools inspect "$IMAGE" >/dev/null 2>&1; then
+          echo "Image $IMAGE already exists, skipping build and push."
+          echo "skip=true" >> "$GITHUB_OUTPUT"
+        else
+          echo "skip=false" >> "$GITHUB_OUTPUT"
+        fi
+
+    - name: Build and push container
+      if: steps.exists.outputs.skip != 'true'
+      uses: docker/build-push-action@v7
+      with:
+        context: ${{ inputs.context }}
+        file: ${{ inputs.containerfile }}
+        push: ${{ inputs.push }}
+        tags: ${{ steps.tag.outputs.tags }}
+        provenance: false
+        labels: |
+          org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+          org.opencontainers.image.revision=${{ github.sha }}
+          org.opencontainers.image.version=${{ steps.tag.outputs.tag }}
+        cache-from: type=gha
+        cache-to: type=gha,mode=max

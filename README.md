@@ -46,7 +46,7 @@ controller/
     └── routes.rs     # /healthz, /v1/hop, /v1/reconcile
 ```
 
-## Build and test
+## Build, test and release
 
 ```bash
 . "$HOME/.cargo/env"
@@ -54,12 +54,33 @@ cd controller
 cargo test            # 18 offline unit tests with a mock ComputeClient
 cargo clippy && cargo fmt --check
 
-# Cloud Run is x86, so build for amd64 (first build under emulation on Apple Silicon: ~14 min, cached: ~4 min)
+# Local image build (Cloud Run is x86, so build for amd64; on Apple Silicon this runs under emulation, ~14 min first, ~4 min cached)
 podman build --platform linux/amd64 -t <image> .
 ```
 
-Pushing the image and deploying it is covered in `docs/runbook.md` in the `vuur` repo.
+Releases are built by GitHub Actions and published to the GitHub Container Registry as `ghcr.io/huppelvuur/hopper-controller:<version>`, where `<version>` is the `version` in `controller/Cargo.toml`.
+
+```mermaid
+flowchart LR
+    PR["Pull request<br/>touching controller/"] --> T["pr-test.yaml<br/>fmt, clippy, build, test,<br/>container build (no push), cargo audit"]
+    PR --> S["check-semver.yaml<br/>bump patch in Cargo.toml + Cargo.lock<br/>if not ahead of latest X.Y.Z tag"]
+    PR -->|merge to main| B["controller-build-push.yaml"]
+    B -->|push, skipped if tag exists| G["ghcr.io/huppelvuur/hopper-controller:X.Y.Z + latest"]
+    B -->|create git tag X.Y.Z| S
+    G -->|image reference| V["vuur: controller_image"]
+    V --> CR["Cloud Run"]
+```
+
+| Workflow | Trigger | What it does |
+| :--- | :--- | :--- |
+| `pr-test.yaml` | PR to `main` touching `controller/` | `cargo fmt --check`, `clippy -D warnings`, build, tests, a container build tagged `ci` that is not pushed, and `cargo audit`. |
+| `check-semver.yaml` | PR to `main` touching `controller/` | Compares `controller/Cargo.toml` with the latest `X.Y.Z` git tag. If it is not ahead, commits a patch bump (and the matching `Cargo.lock` entry) to the PR branch. Edit the version yourself first for a minor or major bump. |
+| `controller-build-push.yaml` | Push to `main` touching `controller/` | Builds `controller/Dockerfile`, pushes `:<version>` and a moving `:latest` to ghcr.io, then creates the git tag `<version>`. An existing version tag is never overwritten (`latest` follows the newest version). |
+
+The image is pulled by Cloud Run straight from ghcr.io, which works for **public** packages (Cloud Run caches them for up to an hour). A package is private when first published, so after the first successful push set it to public once: GitHub org **Huppelvuur** -> Packages -> `hopper-controller` -> Package settings -> Change visibility. The `org.opencontainers.image.source` label links the package to this repository. If the package ever has to stay private, use an Artifact Registry remote repository for `ghcr.io` instead.
+
+Deploying the image is covered in `docs/runbook.md` in the `vuur` repo.
 
 ## Status
 
-Deployed and tested live as image `v0.2.2` (the crate version in `Cargo.toml` still reads `0.2.0`). Not built yet: `/v1/events/pubsub` (Pub/Sub safety net), Haversine region ordering (`regions.rs`), anti-thrashing, circuit breaker, stale-VM cleanup. See `docs/plan.md` in the `workspace` repo for the phase checklist.
+Deployed and tested live as version `0.2.2` (so far built by hand and pushed to Artifact Registry; the workflows above publish to ghcr.io). Not built yet: `/v1/events/pubsub` (Pub/Sub safety net), Haversine region ordering (`regions.rs`), anti-thrashing, circuit breaker, stale-VM cleanup. See `docs/plan.md` in the `workspace` repo for the phase checklist.
