@@ -52,7 +52,9 @@ controller/
 . "$HOME/.cargo/env"
 cd controller
 cargo test            # 18 offline unit tests with a mock ComputeClient
-cargo clippy && cargo fmt --check
+cargo clippy --all-targets -- -D warnings && cargo fmt --check
+cargo check --locked --all-targets   # also enforces [lints.cargo] unused_dependencies = "deny"
+cargo install cargo-machete --locked && cargo machete   # source scan for unused dependencies
 
 # Local image build (Cloud Run is x86, so build for amd64; on Apple Silicon this runs under emulation, ~14 min first, ~4 min cached)
 podman build --platform linux/amd64 -t <image> .
@@ -62,7 +64,8 @@ Releases are built by GitHub Actions and published to the GitHub Container Regis
 
 ```mermaid
 flowchart LR
-    PR["Pull request<br/>touching controller/"] --> T["pr-test.yaml<br/>fmt, clippy, build, test,<br/>container build (no push), cargo audit"]
+    PR["Pull request<br/>touching controller/"] --> L["lint.yaml<br/>fmt, clippy, unused dependencies"]
+    PR --> T["pr-test.yaml<br/>build, test,<br/>container build (no push), cargo audit"]
     PR --> S["check-semver.yaml<br/>bump patch in Cargo.toml + Cargo.lock<br/>if not ahead of latest X.Y.Z tag"]
     PR -->|merge to main| B["controller-build-push.yaml"]
     B -->|push, skipped if tag exists| G["ghcr.io/huppelvuur/hopper-controller:X.Y.Z + latest"]
@@ -73,7 +76,8 @@ flowchart LR
 
 | Workflow | Trigger | What it does |
 | :--- | :--- | :--- |
-| `pr-test.yaml` | PR to `main` touching `controller/` | `cargo fmt --check`, `clippy -D warnings`, build, tests, a container build tagged `ci` that is not pushed, and `cargo audit`. |
+| `lint.yaml` | PR to `main` and push to `main`, touching `controller/` | `cargo fmt --check`, `clippy -D warnings`, `cargo check --locked` (which fails on an unused dependency through `[lints.cargo] unused_dependencies = "deny"` and on a stale `Cargo.lock`), and `cargo machete`. |
+| `pr-test.yaml` | PR to `main` touching `controller/` | Build, tests, a container build tagged `ci` that is not pushed, and `cargo audit`. |
 | `check-semver.yaml` | PR to `main` touching `controller/` | Compares `controller/Cargo.toml` with the latest `X.Y.Z` git tag. If it is not ahead, commits a patch bump (and the matching `Cargo.lock` entry) to the PR branch. Edit the version yourself first for a minor or major bump. |
 | `controller-build-push.yaml` | Push to `main` touching `controller/` | Builds `controller/Dockerfile`, pushes `:<version>` and a moving `:latest` to ghcr.io, then creates the git tag `<version>`. An existing version tag is never overwritten (`latest` follows the newest version). |
 

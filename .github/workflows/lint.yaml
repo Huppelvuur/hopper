@@ -1,0 +1,63 @@
+name: Lint
+
+on:
+  pull_request:
+    branches:
+      - main
+    paths:
+      - 'controller/**'
+      - '.github/workflows/lint.yaml'
+  push:
+    branches:
+      - main
+    paths:
+      - 'controller/**'
+      - '.github/workflows/lint.yaml'
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  lint:
+    name: Lint
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: controller
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Cache cargo registry
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            controller/target/
+          key: ${{ runner.os }}-cargo-lint-${{ hashFiles('controller/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-lint-
+
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+
+      - name: Run clippy
+        run: cargo clippy --locked --all-targets --all-features -- -D warnings
+
+      # [lints.cargo] unused_dependencies = "deny" in Cargo.toml turns cargo's own unused-dependency check into an error.
+      # It also verifies that Cargo.lock is up to date (--locked).
+      - name: Check unused dependencies (cargo lint)
+        run: cargo check --locked --all-targets --all-features
+
+      # Cargo's lint misses a direct dependency that another dependency also pulls in, so cross-check with a source scan.
+      - name: Check unused dependencies (cargo-machete)
+        run: |
+          cargo install cargo-machete --locked
+          cargo machete
