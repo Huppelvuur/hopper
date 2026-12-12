@@ -1,0 +1,106 @@
+name: Build Container
+description: Build one platform of a container with Docker Buildx and the GitHub Actions cache; optionally push it to ghcr.io by digest (the caller merges the per-platform digests into a multi-arch tag)
+
+inputs:
+  containerfile:
+    description: Path to the Containerfile
+    required: true
+  context:
+    description: Docker build context
+    required: false
+    default: .
+  image_name:
+    description: Image name without registry or owner (e.g. hopper)
+    required: true
+  version_file:
+    description: Cargo.toml that holds the version used as the image tag when `tag` is empty
+    required: false
+    default: controller/Cargo.toml
+  tag:
+    description: Image tag. If empty, uses the package version from `version_file`
+    required: false
+    default: ''
+  platform:
+    description: Single target platform. Run the action once per platform on a native runner
+    required: false
+    default: linux/amd64
+  push:
+    description: Push the image to ghcr.io by digest (no tag). The digest is returned as an output
+    required: false
+    default: 'false'
+  registry_username:
+    description: ghcr.io username (required when push is true)
+    required: false
+    default: ''
+  registry_password:
+    description: ghcr.io token with packages:write (required when push is true)
+    required: false
+    default: ''
+
+outputs:
+  repository:
+    description: Image repository without a tag, e.g. ghcr.io/huppelvuur/hopper
+    value: ${{ steps.tag.outputs.repository }}
+  tag:
+    description: Version tag resolved from the version file (or the `tag` input)
+    value: ${{ steps.tag.outputs.tag }}
+  digest:
+    description: Digest of the pushed image (only when push is true)
+    value: ${{ steps.build.outputs.digest }}
+
+runs:
+  using: composite
+  steps:
+    - name: Resolve image name and tag
+      id: tag
+      shell: bash
+      env:
+        TAG_INPUT: ${{ inputs.tag }}
+        IMAGE_NAME: ${{ inputs.image_name }}
+        VERSION_FILE: ${{ inputs.version_file }}
+        PLATFORM: ${{ inputs.platform }}
+      run: |
+        if [ -n "$TAG_INPUT" ]; then
+          tag="$TAG_INPUT"
+        else
+          tag=$(grep "^version = " "$VERSION_FILE" | head -n 1 | sed 's/version = "\(.*\)"/\1/')
+        fi
+
+        if [ -z "$tag" ]; then
+          echo "Could not resolve an image tag from $VERSION_FILE" >&2
+          exit 1
+        fi
+
+        owner=$(printf "%s" "$GITHUB_REPOSITORY_OWNER" | tr "[:upper:]" "[:lower:]")
+
+        echo "tag=$tag" >> "$GITHUB_OUTPUT"
+        echo "repository=ghcr.io/${owner}/${IMAGE_NAME}" >> "$GITHUB_OUTPUT"
+        # The cache scope depends on the platform only, so pull request builds and main builds share layers.
+        echo "cache_scope=$(printf "%s" "$PLATFORM" | tr '/' '-')" >> "$GITHUB_OUTPUT"
+
+    - name: Set up Docker Buildx
+      uses: docker/setup-buildx-action@v4
+
+    - name: Log in to GitHub Container Registry
+      if: inputs.push == 'true'
+      uses: docker/login-action@v4
+      with:
+        registry: ghcr.io
+        username: ${{ inputs.registry_username }}
+        password: ${{ inputs.registry_password }}
+
+    - name: Build container
+      id: build
+      uses: docker/build-push-action@v7
+      with:
+        context: ${{ inputs.context }}
+        file: ${{ inputs.containerfile }}
+        platforms: ${{ inputs.platform }}
+        outputs: ${{ inputs.push == 'true' && format('type=image,name={0},push-by-digest=true,name-canonical=true,push=true', steps.tag.outputs.repository) || 'type=cacheonly' }}
+        provenance: false
+        labels: |
+          org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+          org.opencontainers.image.revision=${{ github.sha }}
+          org.opencontainers.image.version=${{ steps.tag.outputs.tag }}
+        cache-from: type=gha,scope=${{ steps.tag.outputs.cache_scope }}
+        cache-to: type=gha,mode=max,scope=${{ steps.tag.outputs.cache_scope }}
