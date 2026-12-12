@@ -9,8 +9,9 @@ RUN mkdir /out \
        | sed 's/^unused_dependencies = "deny"/unused_dependencies = "allow"/' > /out/Cargo.toml \
     && awk 'flag && /^version = /{print "version = \"0.0.0\""; flag=0; next} /^name = "hv-controller"$/{flag=1} {print}' /in/Cargo.lock > /out/Cargo.lock
 
-# Stage 2: build.
-FROM --platform=linux/amd64 rust:1-alpine AS build
+# Stage 2: build. No --platform pin: BuildKit runs this stage once per target platform (amd64 and arm64),
+# and rust:alpine builds a native musl binary for whichever it runs on.
+FROM rust:1-alpine AS build
 RUN apk add --no-cache build-base
 WORKDIR /src
 COPY --from=manifest /out/Cargo.toml /out/Cargo.lock ./
