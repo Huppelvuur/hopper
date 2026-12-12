@@ -1,6 +1,6 @@
 [package]
 name = "hv-controller"
-version = "0.2.2"
+version = "0.2.3"
 edition = "2021"
 description = "Huppelvuur Cloud Run controller: keeps one Spot VM alive and hops it on preemption."
 
@@ -18,3 +18,6 @@ opt-level = "s"
 lto = true
 codegen-units = 1
 strip = true
+
+[lints.cargo]
+unused_dependencies = "deny"
