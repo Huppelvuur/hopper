@@ -24,6 +24,10 @@ inputs:
     description: Whether to push the image to ghcr.io
     required: false
     default: 'false'
+  platforms:
+    description: Comma-separated target platforms
+    required: false
+    default: linux/amd64,linux/arm64
   latest:
     description: Also tag and push the image as `latest` (only used when push is true)
     required: false
@@ -93,6 +97,10 @@ runs:
           echo "EOF"
         } >> "$GITHUB_OUTPUT"
 
+    # Needed to build the non-native platform; the build cache keeps the emulated compile to the first run.
+    - name: Set up QEMU
+      uses: docker/setup-qemu-action@v4
+
     - name: Set up Docker Buildx
       uses: docker/setup-buildx-action@v4
 
@@ -125,6 +133,7 @@ runs:
       with:
         context: ${{ inputs.context }}
         file: ${{ inputs.containerfile }}
+        platforms: ${{ inputs.platforms }}
         push: ${{ inputs.push }}
         tags: ${{ steps.tag.outputs.tags }}
         provenance: false
