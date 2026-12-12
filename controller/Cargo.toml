@@ -1,5 +1,5 @@
 [package]
-name = "hv-controller"
+name = "hopper"
 version = "0.2.4"
 edition = "2021"
 description = "Huppelvuur Cloud Run controller: keeps one Spot VM alive and hops it on preemption."

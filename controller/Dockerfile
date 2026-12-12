@@ -7,7 +7,7 @@ COPY Cargo.toml Cargo.lock /in/
 RUN mkdir /out \
     && awk '!done && /^version = /{print "version = \"0.0.0\""; done=1; next} {print}' /in/Cargo.toml \
        | sed 's/^unused_dependencies = "deny"/unused_dependencies = "allow"/' > /out/Cargo.toml \
-    && awk 'flag && /^version = /{print "version = \"0.0.0\""; flag=0; next} /^name = "hv-controller"$/{flag=1} {print}' /in/Cargo.lock > /out/Cargo.lock
+    && awk 'flag && /^version = /{print "version = \"0.0.0\""; flag=0; next} /^name = "hopper"$/{flag=1} {print}' /in/Cargo.lock > /out/Cargo.lock
 
 # Stage 2: build. No --platform pin: BuildKit runs this stage once per target platform (amd64 and arm64),
 # and rust:alpine builds a native musl binary for whichever it runs on.
@@ -23,5 +23,5 @@ COPY src ./src
 RUN touch src/main.rs && cargo build --release --locked
 
 FROM gcr.io/distroless/static-debian12:nonroot
-COPY --from=build /src/target/release/hv-controller /hv-controller
-ENTRYPOINT ["/hv-controller"]
+COPY --from=build /src/target/release/hopper /hopper
+ENTRYPOINT ["/hopper"]
