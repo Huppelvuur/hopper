@@ -68,7 +68,7 @@ jobs:
           image_name: hopper
           tag: ci
           push: 'false'
-          platforms: linux/amd64
+          platform: linux/amd64
 
   security-audit:
     name: Security Audit

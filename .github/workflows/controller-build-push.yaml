@@ -11,33 +11,140 @@ permissions:
   contents: write
   packages: write
 
+env:
+  IMAGE_NAME: hopper
+
 jobs:
-  build:
-    name: Build and Push Controller
+  version:
+    name: Resolve version
     runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+      repository: ${{ steps.v.outputs.repository }}
+      exists: ${{ steps.v.outputs.exists }}
     steps:
       - name: Checkout
         uses: actions/checkout@v7
 
-      - name: Build and push controller container
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # Version tags are immutable: never overwrite an image that was already published.
+      - name: Resolve version and check whether it is already published
+        id: v
+        run: |
+          version=$(grep "^version = " controller/Cargo.toml | head -n 1 | sed 's/version = "\(.*\)"/\1/')
+          owner=$(printf "%s" "$GITHUB_REPOSITORY_OWNER" | tr "[:upper:]" "[:lower:]")
+          repository="ghcr.io/${owner}/${IMAGE_NAME}"
+          if docker buildx imagetools inspect "${repository}:${version}" >/dev/null 2>&1; then
+            exists=true
+            echo "### Controller image" >> "$GITHUB_STEP_SUMMARY"
+            echo "\`${repository}:${version}\` is already published, nothing was built. Raise the version in \`controller/Cargo.toml\` to publish a new image." >> "$GITHUB_STEP_SUMMARY"
+          else
+            exists=false
+          fi
+          {
+            echo "version=${version}"
+            echo "repository=${repository}"
+            echo "exists=${exists}"
+          } >> "$GITHUB_OUTPUT"
+
+  # One native runner per architecture: no emulation. Each pushes an untagged image by digest.
+  build:
+    name: Build (${{ matrix.platform }})
+    needs: version
+    if: needs.version.outputs.exists != 'true'
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: linux/amd64
+            runner: ubuntu-latest
+          - platform: linux/arm64
+            runner: ubuntu-24.04-arm
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Build and push by digest
         id: build
         uses: ./.github/actions/container-build
         with:
           containerfile: controller/Dockerfile
           context: controller
-          image_name: hopper
+          image_name: ${{ env.IMAGE_NAME }}
           version_file: controller/Cargo.toml
+          platform: ${{ matrix.platform }}
           push: 'true'
-          latest: 'true'
           registry_username: ${{ github.actor }}
           registry_password: ${{ secrets.GITHUB_TOKEN }}
 
+      - name: Export digest
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          mkdir -p /tmp/digests
+          touch "/tmp/digests/${DIGEST#sha256:}"
+
+      - name: Upload digest
+        uses: actions/upload-artifact@v7
+        with:
+          name: digests-${{ strategy.job-index }}
+          path: /tmp/digests/*
+          if-no-files-found: error
+          retention-days: 1
+
+  # Join the per-architecture images into one multi-arch tag.
+  merge:
+    name: Publish multi-arch image
+    needs: [version, build]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download digests
+        uses: actions/download-artifact@v8
+        with:
+          path: /tmp/digests
+          pattern: digests-*
+          merge-multiple: true
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v4
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Create manifest list and push
+        working-directory: /tmp/digests
+        env:
+          REPOSITORY: ${{ needs.version.outputs.repository }}
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          docker buildx imagetools create \
+            --annotation "index:org.opencontainers.image.source=${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}" \
+            -t "${REPOSITORY}:${VERSION}" \
+            -t "${REPOSITORY}:latest" \
+            $(printf "${REPOSITORY}@sha256:%s " *)
+
+      - name: Inspect image
+        env:
+          REPOSITORY: ${{ needs.version.outputs.repository }}
+          VERSION: ${{ needs.version.outputs.version }}
+        run: docker buildx imagetools inspect "${REPOSITORY}:${VERSION}"
+
       # The git tag is the base version that check-semver compares pull requests against.
       - name: Tag release
-        if: steps.build.outputs.pushed == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
-          VERSION: ${{ steps.build.outputs.tag }}
+          VERSION: ${{ needs.version.outputs.version }}
         run: |
           if gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/${VERSION}" >/dev/null 2>&1; then
             echo "Tag ${VERSION} already exists."
@@ -47,16 +154,15 @@ jobs:
 
       - name: Summary
         env:
-          IMAGE: ${{ steps.build.outputs.image }}
-          PUSHED: ${{ steps.build.outputs.pushed }}
+          REPOSITORY: ${{ needs.version.outputs.repository }}
+          VERSION: ${{ needs.version.outputs.version }}
         run: |
           {
             echo "### Controller image"
             echo
             echo '```'
-            echo "$IMAGE"
+            echo "${REPOSITORY}:${VERSION}"
+            echo "${REPOSITORY}:latest"
             echo '```'
-            if [ "$PUSHED" != "true" ]; then
-              echo "Already published, nothing was pushed."
-            fi
+            echo "Platforms: \`linux/amd64\`, \`linux/arm64\`"
           } >> "$GITHUB_STEP_SUMMARY"

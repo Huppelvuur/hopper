@@ -1,5 +1,5 @@
 name: Build Container
-description: Build and optionally push a container to GitHub Container Registry with Docker Buildx (GitHub Actions cache)
+description: Build one platform of a container with Docker Buildx and the GitHub Actions cache; optionally push it to ghcr.io by digest (the caller merges the per-platform digests into a multi-arch tag)
 
 inputs:
   containerfile:
@@ -20,16 +20,12 @@ inputs:
     description: Image tag. If empty, uses the package version from `version_file`
     required: false
     default: ''
+  platform:
+    description: Single target platform. Run the action once per platform on a native runner
+    required: false
+    default: linux/amd64
   push:
-    description: Whether to push the image to ghcr.io
-    required: false
-    default: 'false'
-  platforms:
-    description: Comma-separated target platforms
-    required: false
-    default: linux/amd64,linux/arm64
-  latest:
-    description: Also tag and push the image as `latest` (only used when push is true)
+    description: Push the image to ghcr.io by digest (no tag). The digest is returned as an output
     required: false
     default: 'false'
   registry_username:
@@ -42,28 +38,27 @@ inputs:
     default: ''
 
 outputs:
-  image:
-    description: Full image reference that was built
-    value: ${{ steps.tag.outputs.image }}
+  repository:
+    description: Image repository without a tag, e.g. ghcr.io/huppelvuur/hopper
+    value: ${{ steps.tag.outputs.repository }}
   tag:
-    description: Image tag that was built
+    description: Version tag resolved from the version file (or the `tag` input)
     value: ${{ steps.tag.outputs.tag }}
-  pushed:
-    description: "'true' if the image was pushed, 'false' if it was skipped or not requested"
-    value: ${{ steps.exists.outputs.skip != 'true' && inputs.push == 'true' }}
+  digest:
+    description: Digest of the pushed image (only when push is true)
+    value: ${{ steps.build.outputs.digest }}
 
 runs:
   using: composite
   steps:
-    - name: Resolve image tag
+    - name: Resolve image name and tag
       id: tag
       shell: bash
       env:
         TAG_INPUT: ${{ inputs.tag }}
         IMAGE_NAME: ${{ inputs.image_name }}
         VERSION_FILE: ${{ inputs.version_file }}
-        PUSH: ${{ inputs.push }}
-        LATEST: ${{ inputs.latest }}
+        PLATFORM: ${{ inputs.platform }}
       run: |
         if [ -n "$TAG_INPUT" ]; then
           tag="$TAG_INPUT"
@@ -77,29 +72,11 @@ runs:
         fi
 
         owner=$(printf "%s" "$GITHUB_REPOSITORY_OWNER" | tr "[:upper:]" "[:lower:]")
-        tags=""
-        if [ "$PUSH" = "true" ]; then
-          image="ghcr.io/${owner}/${IMAGE_NAME}:${tag}"
-          tags="$image"
-          if [ "$LATEST" = "true" ]; then
-            tags="${tags}"$'\n'"ghcr.io/${owner}/${IMAGE_NAME}:latest"
-          fi
-        else
-          image="${IMAGE_NAME}:${tag}"
-          tags="$image"
-        fi
 
         echo "tag=$tag" >> "$GITHUB_OUTPUT"
-        echo "image=$image" >> "$GITHUB_OUTPUT"
-        {
-          echo "tags<<EOF"
-          echo "$tags"
-          echo "EOF"
-        } >> "$GITHUB_OUTPUT"
-
-    # Needed to build the non-native platform; the build cache keeps the emulated compile to the first run.
-    - name: Set up QEMU
-      uses: docker/setup-qemu-action@v4
+        echo "repository=ghcr.io/${owner}/${IMAGE_NAME}" >> "$GITHUB_OUTPUT"
+        # The cache scope depends on the platform only, so pull request builds and main builds share layers.
+        echo "cache_scope=$(printf "%s" "$PLATFORM" | tr '/' '-')" >> "$GITHUB_OUTPUT"
 
     - name: Set up Docker Buildx
       uses: docker/setup-buildx-action@v4
@@ -112,34 +89,18 @@ runs:
         username: ${{ inputs.registry_username }}
         password: ${{ inputs.registry_password }}
 
-    # Version tags are immutable: never overwrite an image that was already published.
-    - name: Check whether the image already exists
-      id: exists
-      if: inputs.push == 'true'
-      shell: bash
-      env:
-        IMAGE: ${{ steps.tag.outputs.image }}
-      run: |
-        if docker buildx imagetools inspect "$IMAGE" >/dev/null 2>&1; then
-          echo "Image $IMAGE already exists, skipping build and push."
-          echo "skip=true" >> "$GITHUB_OUTPUT"
-        else
-          echo "skip=false" >> "$GITHUB_OUTPUT"
-        fi
-
-    - name: Build and push container
-      if: steps.exists.outputs.skip != 'true'
+    - name: Build container
+      id: build
       uses: docker/build-push-action@v7
       with:
         context: ${{ inputs.context }}
         file: ${{ inputs.containerfile }}
-        platforms: ${{ inputs.platforms }}
-        push: ${{ inputs.push }}
-        tags: ${{ steps.tag.outputs.tags }}
+        platforms: ${{ inputs.platform }}
+        outputs: ${{ inputs.push == 'true' && format('type=image,name={0},push-by-digest=true,name-canonical=true,push=true', steps.tag.outputs.repository) || 'type=cacheonly' }}
         provenance: false
         labels: |
           org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
           org.opencontainers.image.revision=${{ github.sha }}
           org.opencontainers.image.version=${{ steps.tag.outputs.tag }}
-        cache-from: type=gha
-        cache-to: type=gha,mode=max
+        cache-from: type=gha,scope=${{ steps.tag.outputs.cache_scope }}
+        cache-to: type=gha,mode=max,scope=${{ steps.tag.outputs.cache_scope }}
