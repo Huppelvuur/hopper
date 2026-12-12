@@ -10,7 +10,7 @@ inputs:
     required: false
     default: .
   image_name:
-    description: Image name without registry or owner (e.g. hopper-controller)
+    description: Image name without registry or owner (e.g. hopper)
     required: true
   version_file:
     description: Cargo.toml that holds the version used as the image tag when `tag` is empty

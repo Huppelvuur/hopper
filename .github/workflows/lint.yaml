@@ -56,8 +56,11 @@ jobs:
       - name: Check unused dependencies (cargo lint)
         run: cargo check --locked --all-targets --all-features
 
+      - name: Install cargo-machete
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-machete
+
       # Cargo's lint misses a direct dependency that another dependency also pulls in, so cross-check with a source scan.
       - name: Check unused dependencies (cargo-machete)
-        run: |
-          cargo install cargo-machete --locked
-          cargo machete
+        run: cargo machete

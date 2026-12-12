@@ -60,7 +60,7 @@ cargo install cargo-machete --locked && cargo machete   # source scan for unused
 podman build --platform linux/amd64 -t <image> .
 ```
 
-Releases are built by GitHub Actions and published to the GitHub Container Registry as `ghcr.io/huppelvuur/hopper-controller:<version>`, where `<version>` is the `version` in `controller/Cargo.toml`.
+Releases are built by GitHub Actions and published to the GitHub Container Registry as `ghcr.io/huppelvuur/hopper:<version>`, where `<version>` is the `version` in `controller/Cargo.toml`.
 
 ```mermaid
 flowchart LR
@@ -68,7 +68,7 @@ flowchart LR
     PR --> T["pr-test.yaml<br/>build, test,<br/>container build (no push), cargo audit"]
     PR --> S["check-semver.yaml<br/>bump patch in Cargo.toml + Cargo.lock<br/>if not ahead of latest X.Y.Z tag"]
     PR -->|merge to main| B["controller-build-push.yaml"]
-    B -->|push, skipped if tag exists| G["ghcr.io/huppelvuur/hopper-controller:X.Y.Z + latest"]
+    B -->|push, skipped if tag exists| G["ghcr.io/huppelvuur/hopper:X.Y.Z + latest"]
     B -->|create git tag X.Y.Z| S
     G -->|image reference| V["vuur: controller_image"]
     V --> CR["Cloud Run"]
@@ -81,9 +81,17 @@ flowchart LR
 | `check-semver.yaml` | PR to `main` touching `controller/` | Compares `controller/Cargo.toml` with the latest `X.Y.Z` git tag. If it is not ahead, commits a patch bump (and the matching `Cargo.lock` entry) to the PR branch. Edit the version yourself first for a minor or major bump. |
 | `controller-build-push.yaml` | Push to `main` touching `controller/` | Builds `controller/Dockerfile`, pushes `:<version>` and a moving `:latest` to ghcr.io, then creates the git tag `<version>`. An existing version tag is never overwritten (`latest` follows the newest version). |
 
-The image is pulled by Cloud Run straight from ghcr.io, which works for **public** packages (Cloud Run caches them for up to an hour). A package is private when first published, so after the first successful push set it to public once: GitHub org **Huppelvuur** -> Packages -> `hopper-controller` -> Package settings -> Change visibility. The `org.opencontainers.image.source` label links the package to this repository. If the package ever has to stay private, use an Artifact Registry remote repository for `ghcr.io` instead.
+The image is pulled by Cloud Run straight from ghcr.io, which works for **public** packages (Cloud Run caches them for up to an hour). A package is private when first published, so after the first successful push set it to public once: GitHub org **Huppelvuur** -> Packages -> `hopper` -> Package settings -> Change visibility. The `org.opencontainers.image.source` label links the package to this repository. If the package ever has to stay private, use an Artifact Registry remote repository for `ghcr.io` instead.
 
 Deploying the image is covered in `docs/runbook.md` in the `vuur` repo.
+
+### Build caching in CI
+
+GitHub runners are fresh machines, so nothing is cached on them. The image build uses BuildKit's GitHub Actions cache backend (`cache-from/cache-to: type=gha,mode=max`), which stores layers in GitHub's cache service. Every run, on any runner, can restore them. Branch rules apply: a PR build can read what `main` cached, but `main` cannot read a PR branch's cache.
+
+The slow layer is the one that compiles the dependencies. It only stays cached if its inputs do not change, but `check-semver` bumps `version` in `Cargo.toml` and `Cargo.lock` on every release. So the `Dockerfile` first runs a small `manifest` stage that rewrites the package version to `0.0.0` (and relaxes the unused-dependency lint for the stub build), and the dependency layer copies only that output. BuildKit keys `COPY --from` on file content, so a version bump alone is a cache hit and only the controller's own code is rebuilt. The cache is invalidated when a dependency changes.
+
+The Rust jobs restore `~/.cargo` and `target/` with `actions/cache` (keyed on `Cargo.lock`, with a prefix fallback), and `cargo-machete` and `cargo-audit` are installed as prebuilt binaries by `taiki-e/install-action` instead of being compiled on every run.
 
 ## Status
 
